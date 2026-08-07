@@ -1,10 +1,15 @@
+import asyncio
 import json
+import logging
 
 import httpx
+from google import genai
+from google.genai import types
 
 from app.config import settings
 from app.models import ActionRoute, Finding, ReasoningSummary, Severity
 
+logger = logging.getLogger(__name__)
 
 SEVERITY_BASE_SCORE = {
     Severity.low: 25,
@@ -15,17 +20,26 @@ SEVERITY_BASE_SCORE = {
 
 
 class ReasoningAgent:
-    async def enrich(self, findings: list[Finding]) -> ReasoningSummary:
+    async def enrich(self, findings: list[Finding]) -> tuple[ReasoningSummary, str]:
         for finding in findings:
             finding.risk_score = self._score(finding)
             finding.route = self._route(finding)
 
-        if settings.ollama_enabled and findings:
-            llm_summary = await self._try_ollama_summary(findings)
-            if llm_summary:
-                return llm_summary
+        summary = None
+        provider = "deterministic"
 
-        return self._deterministic_summary(findings)
+        logger.warning("Configured LLM provider: %s", settings.llm_provider)
+
+        if findings and settings.llm_provider == "gemini":
+            summary = await self._try_gemini_summary(findings)
+            if summary:
+                provider = "gemini"
+        elif findings and settings.llm_provider == "ollama":
+            summary = await self._try_ollama_summary(findings)
+            if summary:
+                provider = "ollama"
+
+        return summary or self._deterministic_summary(findings), provider
 
     def _score(self, finding: Finding) -> int:
         score = SEVERITY_BASE_SCORE[finding.severity]
@@ -56,7 +70,8 @@ class ReasoningAgent:
         return ReasoningSummary(
             executive_summary=(
                 f"Scan completed with {len(findings)} findings. "
-                f"{counts[Severity.critical]} critical and {counts[Severity.high]} high findings require priority attention."
+                f"{counts[Severity.critical]} critical and "
+                f"{counts[Severity.high]} high findings require priority attention."
             ),
             total_findings=len(findings),
             critical_count=counts[Severity.critical],
@@ -73,27 +88,63 @@ class ReasoningAgent:
             "prompt": self._build_prompt(findings),
             "format": "json",
         }
+
         try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                response = await client.post(f"{settings.ollama_base_url}/api/generate", json=payload)
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(
+                    f"{settings.ollama_base_url}/api/generate",
+                    json=payload,
+                )
                 response.raise_for_status()
                 data = response.json()
                 content = json.loads(data.get("response", "{}"))
                 return ReasoningSummary.model_validate(content)
         except Exception:
+            logger.exception("Ollama reasoning failed")
             return None
 
     def _build_prompt(self, findings: list[Finding]) -> str:
         serialized = [
             finding.model_dump(
                 mode="json",
-                include={"title", "severity", "category", "risk_score", "confidence", "recommendation"},
+                include={
+                    "title",
+                    "severity",
+                    "category",
+                    "risk_score",
+                    "confidence",
+                    "recommendation",
+                },
             )
             for finding in findings
         ]
+
         return (
-            "You are a DevSecOps reasoning agent. Return strict JSON matching this schema: "
-            "{executive_summary: string, total_findings: int, critical_count: int, high_count: int, "
-            "medium_count: int, low_count: int, recommended_next_steps: string[]}. "
+            "Summarize these DevSecOps findings. Prioritize practical remediation "
+            "steps and return only the requested structured result. "
             f"Findings: {json.dumps(serialized)}"
         )
+
+    async def _try_gemini_summary(self, findings: list[Finding]) -> ReasoningSummary | None:
+        if not settings.gemini_api_key:
+            logger.warning("Gemini reasoning skipped: GEMINI_API_KEY is missing")
+            return None
+
+        try:
+            client = genai.Client(api_key=settings.gemini_api_key)
+
+            response = await asyncio.to_thread(
+                client.models.generate_content,
+                model=settings.gemini_model,
+                contents=self._build_prompt(findings),
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=ReasoningSummary,
+                ),
+            )
+
+            return ReasoningSummary.model_validate_json(response.text)
+
+        except Exception:
+            logger.exception("Gemini reasoning failed")
+            return None
