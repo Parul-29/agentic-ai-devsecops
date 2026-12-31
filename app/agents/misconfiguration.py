@@ -98,11 +98,9 @@ class MisconfigurationScannerAgent(Agent):
         return findings
 
     def _scan_workflow(self, path: str, content: str) -> list[Finding]:
-        if "pull_request_target:" not in content:
-            return []
-
-        return [
-            Finding(
+        findings: list[Finding] = []
+        if "pull_request_target:" in content:
+            findings.append(Finding(
                 agent=self.name,
                 category=FindingCategory.misconfiguration,
                 title="Risky pull_request_target workflow",
@@ -113,5 +111,27 @@ class MisconfigurationScannerAgent(Agent):
                 recommendation="Use pull_request where possible, or harden checkout and token permissions.",
                 confidence=0.72,
                 control="GHA.SEC.1",
-            )
-        ]
+            ))
+
+        untrusted_text = re.search(
+            r"(?:issue|comment|pull_request)\.(?:title|body)|(?:github\.event\.comment\.body|github\.event\.issue\.body|github\.event\.pull_request\.(?:title|body))",
+            content,
+            re.IGNORECASE,
+        )
+        has_agent_step = bool(re.search(r"(?im)^\s*-\s*name:.*(?:ai|agent)|^\s*uses:\s*[^\n]*(?:ai|agent)", content))
+        has_write_access = bool(re.search(r"(?im)^\s*(?:contents|issues|pull-requests|actions):\s*write\b|^\s*write-all\s*$", content))
+        has_secrets = "secrets." in content
+        if untrusted_text and has_agent_step and (has_write_access or has_secrets):
+            findings.append(Finding(
+                agent=self.name,
+                category=FindingCategory.misconfiguration,
+                title="Untrusted text reaches privileged AI agent",
+                description="Issue, comment, or pull request text reaches an AI agent step in a workflow with secrets or write permissions.",
+                severity=Severity.high,
+                file_path=path,
+                evidence=untrusted_text.group(0),
+                recommendation="Do not pass untrusted event text to an agent with secrets or write permissions; isolate the agent or remove its privileges.",
+                confidence=0.85,
+                control="GHA.AI.1",
+            ))
+        return findings

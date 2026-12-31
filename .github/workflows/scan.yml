@@ -1,0 +1,66 @@
+name: Repository scan
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  scan:
+    # Fork pull requests do not receive repository secrets.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Send tracked repository files to scan API
+        env:
+          SCAN_API_URL: ${{ secrets.SCAN_API_URL }}
+          SCAN_API_KEY: ${{ secrets.SCAN_API_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.error
+          import urllib.request
+
+          api_url = os.environ["SCAN_API_URL"].rstrip("/")
+          api_key = os.environ["SCAN_API_KEY"]
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          excluded_suffixes = (".pem", ".key", ".p12", ".pfx", ".env")
+          snapshot = {}
+          for path in paths:
+              name = path.rsplit("/", 1)[-1].lower()
+              if name.startswith(".env") or name.endswith(excluded_suffixes):
+                  continue
+              try:
+                  with open(path, "r", encoding="utf-8") as source:
+                      snapshot[path] = source.read()
+              except (UnicodeDecodeError, OSError):
+                  continue
+
+          body = {
+              "repository": os.environ["REPOSITORY"],
+              "branch": os.environ["BRANCH"],
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "pull_request": int(os.environ["PULL_REQUEST"]) if os.environ.get("PULL_REQUEST") else None,
+              "changed_files": list(snapshot),
+              "source_snapshot": snapshot,
+          }
+          request = urllib.request.Request(
+              f"{api_url}/api/v1/scans",
+              data=json.dumps(body).encode(),
+              headers={"Content-Type": "application/json", "X-API-Key": api_key},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              print(response.read().decode())
+          PY

@@ -4,15 +4,17 @@
 
 The current system already provides an end-to-end automated security workflow:
 
-- GitHub Actions sends repository scan requests on pushes, pull requests, and
-  manual workflow runs.
+- GitHub Actions sends tracked repository files on pushes and same-repository
+  pull requests, excluding common secret-file extensions; fork pull requests
+  are skipped.
 - A FastAPI service on Vercel orchestrates vulnerability, misconfiguration, and
   compliance agents in parallel.
 - Supabase persists scan results and the human-review queue.
 - Gemini can produce a structured executive summary while deterministic
   reasoning remains available as a fallback.
-- Focused unit tests protect the GitHub Actions permissions rule and prevent a
-  Tekton YAML false positive.
+- Tests cover the vulnerability, misconfiguration, and compliance scanners,
+  protected API routes, request-size limits, and workflow misconfiguration
+  rules.
 
 The next version should make the results more accurate, actionable, reliable,
 and easier to operate in a real engineering workflow.
@@ -70,8 +72,7 @@ and easier to operate in a real engineering workflow.
 
 ## 5. Production safeguards
 
-- Add authenticated API access and GitHub webhook signature verification.
-- Apply rate limits and request-size limits to protect the scan endpoint.
+- Add rate limits to protect the scan endpoint.
 - Keep Supabase service-role credentials server-side only and apply appropriate
   database access policies.
 - Define retention rules for source snapshots and scan records so sensitive

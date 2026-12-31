@@ -31,5 +31,7 @@ class Settings:
         self.llm_provider = os.getenv("LLM_PROVIDER", "deterministic").strip().lower()
         self.gemini_api_key = os.getenv("GEMINI_API_KEY", "")
         self.gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        self.api_key = os.getenv("API_KEY", "")
+        self.max_scan_request_bytes = int(os.getenv("MAX_SCAN_REQUEST_BYTES", "1048576"))
 
 settings = Settings()

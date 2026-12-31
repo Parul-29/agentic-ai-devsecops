@@ -3,8 +3,6 @@ import json
 import logging
 
 import httpx
-from google import genai
-from google.genai import types
 
 from app.config import settings
 from app.models import ActionRoute, Finding, ReasoningSummary, Severity
@@ -126,6 +124,9 @@ class ReasoningAgent:
         )
 
     async def _try_gemini_summary(self, findings: list[Finding]) -> ReasoningSummary | None:
+        from google import genai
+        from google.genai import types
+
         if not settings.gemini_api_key:
             logger.warning("Gemini reasoning skipped: GEMINI_API_KEY is missing")
             return None

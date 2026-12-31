@@ -1,5 +1,32 @@
 # Agentic AI DevSecOps Pipeline Automation
 
+## AgentGate
+
+AgentGate is a small, dependency-free Python CLI and GitHub Actions workflow
+for spotting risky combinations in repository workflow files. Run it from the
+repository root:
+
+```powershell
+python -m agentgate.cli .
+python -m agentgate.cli . --json
+```
+
+It reports a match when an issue title/body, comment body, or pull request
+title/body expression appears in a workflow that also mentions an AI agent
+and a capability such as a shell step, a `secrets.*` value, or a write
+permission. Findings include the source line, evidence, and a suggested
+reduction in access. A finding makes the CLI exit with status 1.
+
+The rule is deliberately simple: it searches workflow text and does not parse
+YAML or prove step-by-step data flow. It may flag unrelated expressions in the
+same workflow and may miss indirect references or agent names it does not
+recognize. Existing tools such as [agentic-workflow-guard](https://github.com/jinyounghub/agentic-workflow-guard),
+[gh-prompt-scan](https://pypi.org/project/gh-prompt-scan/), and
+[octoscan](https://github.com/synacktiv/octoscan) cover overlapping workflow
+risks. AgentGate's contribution here is a compact, inspectable rule integrated
+with this repository's scanner examples; it does not claim broader or deeper
+coverage than those tools.
+
 An automated DevSecOps backend that scans repository content for security and
 compliance issues, uses an LLM to create a structured security summary, and
 persists scan history in Supabase.
@@ -69,20 +96,22 @@ flowchart TD
     RESULT --> REVIEW[Review queue for human-review findings]
 ```
 
-The current GitHub Actions workflow calls `POST /api/v1/scans` directly.
-Webhook routes exist for future use, but webhooks are not the current trigger.
+The repository scan workflow calls `POST /api/v1/scans` directly on pushes and
+same-repository pull requests. Fork pull requests are skipped because GitHub
+does not provide repository secrets to them. The workflow sends tracked,
+readable files and excludes `.env*`, `.pem`, `.key`, `.p12`, and `.pfx` files.
 
 ## Core capabilities
 
 | Capability | Current implementation |
 | --- | --- |
-| Automated trigger | GitHub Actions on push, pull request, or manual dispatch |
+| Automated trigger | GitHub Actions on pushes and same-repository pull requests |
 | API backend | FastAPI deployed as a Vercel Python function |
 | Security agents | Vulnerability, misconfiguration, and compliance scanners |
 | AI reasoning | Gemini in the deployed backend; Ollama available locally |
 | Fallback | Deterministic summary, risk scoring, and routing |
 | Persistence | Supabase stores scan payloads, findings, and review status |
-| Quality check | Unit tests cover GitHub Actions permissions and Tekton false-positive handling |
+| Quality check | Unit tests cover scanners, API keys, body size, and workflow rules |
 
 ## Repository structure
 
@@ -149,6 +178,8 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your-gemini-api-key
 GEMINI_MODEL=gemini-3.1-flash-lite
+API_KEY=replace-with-a-long-random-value
+MAX_SCAN_REQUEST_BYTES=1048576
 ```
 
 Create the Supabase table once in the Supabase SQL Editor:
@@ -164,10 +195,18 @@ create table if not exists scans (
 
 create index if not exists scans_review_required_idx on scans(review_required);
 create index if not exists scans_created_at_idx on scans(created_at desc);
+
+alter table public.scans enable row level security;
 ```
 
 Keep the Supabase service-role key and Gemini API key in Vercel only; never
 commit them to Git.
+
+The three scan and review endpoints require the `X-API-Key` header to match
+`API_KEY`; they reject requests when no key is configured. Scan request bodies
+are limited by `MAX_SCAN_REQUEST_BYTES` (1 MiB by default). The GitHub Actions
+workflow reads `SCAN_API_URL` (the API base URL) and `SCAN_API_KEY` from GitHub
+Secrets.
 
 ### Local backend: Ollama with Supabase
 
@@ -214,7 +253,6 @@ LLM request to fail: the application returns the deterministic summary and sets
 | `POST` | `/api/v1/scans` | Run a scan from a structured repository snapshot |
 | `GET` | `/api/v1/scans/{scan_id}` | Retrieve a stored scan |
 | `GET` | `/api/v1/review-queue` | List scans that require human review |
-| `POST` | `/api/v1/github/webhook` | Reserved route for future webhook-driven scans |
 
 ## Example scan request
 
